@@ -551,7 +551,7 @@ class VideoProcessor:
                         font_path = "C\\\\:/Windows/Fonts/arialbd.ttf"
                         
                         # Размер шрифта 45, позиция y=60, используем textfile вместо text
-                        vf_filters.append(f"[v]drawtext=textfile='{title_file_escaped}':fontfile={font_path}:fontsize=60:fontcolor=#FFE680:borderw=3:bordercolor=black:x=(w-text_w)/2:y=60[v]")
+                        vf_filters.append(f"[v]drawtext=textfile='{title_file_escaped}':fontfile={font_path}:fontsize=55:fontcolor=#FFE680:borderw=3:bordercolor=black:x=(w-text_w)/2:y=60[v]")
                     
                     # Объединяем все фильтры с правильными метками
                     if vf_filters:
