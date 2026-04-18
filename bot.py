@@ -3,9 +3,11 @@ import logging
 import httpx
 import uuid
 import yt_dlp
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from dotenv import load_dotenv
-from telegram import Update
-from telegram.ext import Application, CommandHandler, MessageHandler, filters, ContextTypes
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.ext import Application, CommandHandler, MessageHandler, CallbackQueryHandler, filters, ContextTypes
 from video_processor import VideoProcessor
 
 # Добавляем ffmpeg в PATH
@@ -28,6 +30,13 @@ TELEGRAM_BOT_TOKEN = os.getenv('TELEGRAM_BOT_TOKEN')
 OPENAI_API_KEY = os.getenv('OPENAI_API_KEY')
 OPENAI_BASE_URL = os.getenv('OPENAI_BASE_URL')  # Для Kiro AI или других совместимых API
 OPENAI_MODEL_NAME = os.getenv('OPENAI_MODEL_NAME')  # Название модели
+
+# TikTok настройки
+TIKTOK_SESSION_ID = os.getenv('TIKTOK_SESSION_ID')
+TIKTOK_HASHTAGS = os.getenv('TIKTOK_HASHTAGS', '#viral #fyp #trending')  # Хештеги по умолчанию
+
+# Хранилище для путей к клипам (временное)
+user_clips = {}
 
 # Инициализация процессора видео
 video_processor = VideoProcessor(
@@ -77,6 +86,168 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         '• Автоматические субтитры\n'
         '• Оптимальное размещение элементов'
     )
+
+
+async def upload_to_tiktok(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Обработчик кнопки для загрузки видео в TikTok"""
+    query = update.callback_query
+    await query.answer()
+    
+    user_id = query.from_user.id
+    
+    # Проверяем наличие session ID TikTok
+    if not TIKTOK_SESSION_ID:
+        await query.message.reply_text(
+            '❌ TikTok session ID не настроен!\n\n'
+            '📋 Как получить sessionid:\n'
+            '1. Откройте TikTok в браузере и войдите в аккаунт\n'
+            '2. Нажмите F12 (Developer Tools)\n'
+            '3. Перейдите в Application → Cookies → https://www.tiktok.com\n'
+            '4. Найдите cookie "sessionid" и скопируйте его значение\n'
+            '5. Добавьте в .env файл:\n'
+            '   TIKTOK_SESSION_ID=ваш_sessionid'
+        )
+        return
+    
+    # Получаем клипы пользователя
+    if user_id not in user_clips or not user_clips[user_id]:
+        await query.message.reply_text('❌ Клипы не найдены. Сначала обработайте видео.')
+        return
+    
+    # Проверяем, это загрузка одного клипа или всех
+    callback_data = query.data
+    if callback_data.startswith("upload_clip_"):
+        # Загрузка одного клипа
+        clip_index = int(callback_data.split("_")[-1])
+        clips_to_upload = [user_clips[user_id][clip_index]]
+        clip_number = clip_index + 1
+        status_msg = await query.message.reply_text(f'📤 Начинаю загрузку клипа #{clip_number} в TikTok...')
+    else:
+        # Загрузка всех клипов
+        clips_to_upload = user_clips[user_id]
+        status_msg = await query.message.reply_text(
+            f'📤 Начинаю загрузку {len(clips_to_upload)} клипов в TikTok...\n'
+            f'Хештеги: {TIKTOK_HASHTAGS}'
+        )
+    
+    try:
+        from tiktok_uploader.upload import upload_video
+        
+        # Авторизация в TikTok через cookies
+        await query.message.reply_text('🔐 Авторизация в TikTok через cookies...')
+        
+        # Создаем список cookies с sessionid
+        cookies_list = [
+            {
+                'name': 'sessionid',
+                'value': TIKTOK_SESSION_ID,
+                'domain': '.tiktok.com',
+                'path': '/',
+                'secure': True,
+                'httpOnly': True
+            }
+        ]
+        
+        uploaded_count = 0
+        failed_count = 0
+        
+        # Создаем executor для запуска синхронных функций
+        executor = ThreadPoolExecutor(max_workers=1)
+        
+        for clip_info in clips_to_upload:
+            try:
+                video_path = clip_info['path']
+                
+                if not os.path.exists(video_path):
+                    logger.warning(f'Клип не найден: {video_path}')
+                    failed_count += 1
+                    continue
+                
+                # Формируем описание с хештегами
+                description = f"{clip_info['title']}\n\n{TIKTOK_HASHTAGS}"
+                
+                await query.message.reply_text(f'⏳ Загружаю клип в TikTok...')
+                
+                # Запускаем синхронную функцию upload_video в отдельном потоке
+                loop = asyncio.get_event_loop()
+                
+                try:
+                    await loop.run_in_executor(
+                        executor,
+                        lambda: upload_video(
+                            video_path,
+                            description=description,
+                            cookies_list=cookies_list,
+                            headless=False,  # Показываем браузер для отладки
+                            browser='chrome',
+                            timeout=120  # Увеличиваем таймаут до 2 минут
+                        )
+                    )
+                except Exception as upload_err:
+                    # Детальная обработка ошибок загрузки
+                    error_msg = str(upload_err)
+                    logger.error(f'Детальная ошибка загрузки: {error_msg}')
+                    
+                    if 'Timeout' in error_msg:
+                        await query.message.reply_text(
+                            '⚠️ Таймаут загрузки. Возможные причины:\n'
+                            '1. Неверный sessionid (истек или неправильный)\n'
+                            '2. TikTok требует капчу или верификацию\n'
+                            '3. Проблемы с интернетом\n\n'
+                            '💡 Попробуйте:\n'
+                            '- Обновить sessionid в .env\n'
+                            '- Проверить, что вы вошли в TikTok в браузере'
+                        )
+                    raise upload_err
+                
+                uploaded_count += 1
+                await query.message.reply_text(f'✅ Клип загружен в TikTok!')
+                
+                # Удаляем файл после успешной загрузки
+                try:
+                    if os.path.exists(video_path):
+                        os.remove(video_path)
+                        logger.info(f'Удален файл после загрузки: {video_path}')
+                except Exception as del_error:
+                    logger.error(f'Ошибка при удалении файла: {del_error}')
+                
+            except Exception as upload_error:
+                logger.error(f'Ошибка загрузки клипа: {upload_error}')
+                failed_count += 1
+                await query.message.reply_text(f'⚠️ Не удалось загрузить клип: {str(upload_error)}')
+        
+        # Итоговое сообщение
+        if len(clips_to_upload) == 1:
+            if uploaded_count > 0:
+                await query.message.reply_text('🎉 Клип успешно загружен в TikTok!')
+            else:
+                await query.message.reply_text('❌ Не удалось загрузить клип в TikTok.')
+        else:
+            await query.message.reply_text(
+                f'🎉 Загрузка завершена!\n\n'
+                f'✅ Успешно: {uploaded_count}\n'
+                f'❌ Ошибок: {failed_count}'
+            )
+        
+        # Очищаем клипы после загрузки всех
+        if callback_data == "upload_tiktok" and user_id in user_clips:
+            # Удаляем оставшиеся файлы клипов
+            for clip_info in user_clips[user_id]:
+                try:
+                    if os.path.exists(clip_info['path']):
+                        os.remove(clip_info['path'])
+                except Exception as e:
+                    logger.error(f'Ошибка при удалении клипа: {e}')
+            del user_clips[user_id]
+        
+    except ImportError:
+        await query.message.reply_text(
+            '❌ Библиотека tiktok-uploader не установлена!\n\n'
+            'Установите: pip install tiktok-uploader'
+        )
+    except Exception as e:
+        logger.error(f'Ошибка при загрузке в TikTok: {e}')
+        await query.message.reply_text(f'❌ Ошибка при загрузке в TikTok: {str(e)}')
 
 
 async def handle_url(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -244,18 +415,24 @@ async def handle_url(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 with open(clip_info['path'], 'rb') as video_file:
                     caption = f"🎬 {clip_info['title']}\n\n#{i} из {len(clips_info)} | Готов для TikTok! 🎥"
                     
+                    # Создаем кнопку для загрузки этого конкретного клипа
+                    keyboard = [[InlineKeyboardButton("📤 Выложить в TikTok", callback_data=f"upload_clip_{i-1}")]]
+                    reply_markup = InlineKeyboardMarkup(keyboard)
+                    
                     # Telegram лимиты: 50 МБ для видео, 2 ГБ для документов
                     if file_size_mb > 50:
                         logger.info(f"Клип {i} больше 50 МБ ({file_size_mb:.2f} MB), отправляю как документ")
                         await update.message.reply_document(
                             document=video_file,
                             caption=caption,
-                            filename=f"clip_{i}.mp4"
+                            filename=f"clip_{i}.mp4",
+                            reply_markup=reply_markup
                         )
                     else:
                         await update.message.reply_video(
                             video=video_file,
-                            caption=caption
+                            caption=caption,
+                            reply_markup=reply_markup
                         )
             except Exception as e:
                 logger.error(f'Ошибка при отправке клипа {i}: {e}')
@@ -263,14 +440,16 @@ async def handle_url(update: Update, context: ContextTypes.DEFAULT_TYPE):
         
         await update.message.reply_text('✅ Все клипы отправлены! Можете загружать в TikTok.')
         
-        # Очистка файлов
+        # Сохраняем клипы для пользователя (для handle_url)
+        user_id = update.message.from_user.id
+        user_clips[user_id] = clips_info
+        
+        # НЕ удаляем файлы сразу - они нужны для загрузки в TikTok
+        # Удаляем только исходное видео
         try:
             os.remove(video_path)
-            for clip_info in clips_info:
-                if os.path.exists(clip_info['path']):
-                    os.remove(clip_info['path'])
         except Exception as e:
-            logger.error(f'Ошибка при очистке файлов: {e}')
+            logger.error(f'Ошибка при удалении исходного видео: {e}')
     
     except Exception as e:
         logger.error(f'Ошибка при обработке URL: {e}')
@@ -366,18 +545,24 @@ async def handle_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 with open(clip_info['path'], 'rb') as video_file:
                     caption = f"🎬 {clip_info['title']}\n\n#{i} из {len(clips_info)} | Готов для TikTok! 🎥"
                     
+                    # Создаем кнопку для загрузки этого конкретного клипа
+                    keyboard = [[InlineKeyboardButton("📤 Выложить в TikTok", callback_data=f"upload_clip_{i-1}")]]
+                    reply_markup = InlineKeyboardMarkup(keyboard)
+                    
                     # Telegram лимиты: 50 МБ для видео, 2 ГБ для документов
                     if file_size_mb > 50:
                         logger.info(f"Клип {i} больше 50 МБ ({file_size_mb:.2f} MB), отправляю как документ")
                         await update.message.reply_document(
                             document=video_file,
                             caption=caption,
-                            filename=f"clip_{i}.mp4"
+                            filename=f"clip_{i}.mp4",
+                            reply_markup=reply_markup
                         )
                     else:
                         await update.message.reply_video(
                             video=video_file,
-                            caption=caption
+                            caption=caption,
+                            reply_markup=reply_markup
                         )
             except Exception as e:
                 logger.error(f'Ошибка при отправке клипа {i}: {e}')
@@ -385,14 +570,16 @@ async def handle_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
         
         await update.message.reply_text('✅ Все клипы отправлены! Можете загружать в TikTok.')
         
-        # Очистка файлов
+        # Сохраняем клипы для пользователя (для handle_video)
+        user_id = update.message.from_user.id
+        user_clips[user_id] = clips_info
+        
+        # НЕ удаляем файлы сразу - они нужны для загрузки в TikTok
+        # Удаляем только исходное видео
         try:
             os.remove(video_path)
-            for clip_info in clips_info:
-                if os.path.exists(clip_info['path']):
-                    os.remove(clip_info['path'])
         except Exception as e:
-            logger.error(f'Ошибка при очистке файлов: {e}')
+            logger.error(f'Ошибка при удалении исходного видео: {e}')
     
     except Exception as e:
         logger.error(f'Ошибка при обработке видео: {e}')
@@ -420,6 +607,8 @@ def main():
     application.add_handler(CommandHandler('start', start))
     application.add_handler(CommandHandler('help', help_command))
     application.add_handler(CommandHandler('url', handle_url))
+    application.add_handler(CallbackQueryHandler(upload_to_tiktok, pattern="^upload_clip_"))
+    application.add_handler(CallbackQueryHandler(upload_to_tiktok, pattern="^upload_tiktok$"))
     application.add_handler(MessageHandler(filters.VIDEO, handle_video))
     application.add_handler(MessageHandler(filters.Document.VIDEO, handle_video))
     

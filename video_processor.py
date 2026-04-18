@@ -449,7 +449,7 @@ class VideoProcessor:
                         vf_filters.append(
                             f"[0:v]split[original][blurred];"
                             f"[blurred]scale={target_w}:{target_h}:force_original_aspect_ratio=increase,crop={target_w}:{target_h},boxblur=20:5[bg];"
-                            f"[original]scale={target_w}:-1[fg];"
+                            f"[original]scale=1380:-1[fg];"
                             f"[bg][fg]overlay=(W-w)/2:(H-h)/2[v]"
                         )
                         logger.info(f"✅ Фильтр блюра добавлен")
@@ -482,10 +482,11 @@ class VideoProcessor:
                             srt_path_abs = srt_path.replace('\\', '/').replace(':', '\\:')
                             
                             # ВАЖНО: Настраиваем размер шрифта и позицию субтитров
-                            # FontSize=48, MarginV=200 (200px от низа экрана - в центре нижней части)
+                            # FontSize=18, MarginV=50 (50px от низа экрана)
                             # Alignment=2 - по центру внизу
-                            # Для экрана 1920px высотой, MarginV=200 означает субтитры будут на высоте 1720px
-                            subtitle_style = "FontName=Arial,FontSize=18,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=3,Shadow=1,Alignment=2,MarginV=50"
+                            # Shadow=0 - убираем тень, Outline=2 - уменьшаем обводку
+                            # Spacing=0 - минимальное расстояние между строками
+                            subtitle_style = "FontName=Arial,FontSize=18,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=2,Shadow=0,Alignment=2,MarginV=50,Spacing=0"
                             vf_filters.append(f"[v]subtitles='{srt_path_abs}':force_style='{subtitle_style}'[v]")
                             logger.info(f"✅ Фильтр субтитров добавлен: {srt_path_abs}")
                         else:
@@ -957,8 +958,8 @@ class VideoProcessor:
                     'text': seg['text']
                 })
         
-        # Группируем сегменты по 3 слова
-        grouped_segments = self._group_segments_by_words(segments, words_per_group=3)
+        # Группируем сегменты по 1 слову (как в TikTok)
+        grouped_segments = self._group_segments_by_words(segments, words_per_group=1)
         
         logger.info(f"Найдено {len(segments)} исходных сегментов, сгруппировано в {len(grouped_segments)} групп по 3 слова для диапазона {start_time:.1f}с - {end_time:.1f}с")
         return grouped_segments
