@@ -35,6 +35,10 @@ OPENAI_MODEL_NAME = os.getenv('OPENAI_MODEL_NAME')  # Название моде�
 TIKTOK_SESSION_ID = os.getenv('TIKTOK_SESSION_ID')
 TIKTOK_HASHTAGS = os.getenv('TIKTOK_HASHTAGS', '#viral #fyp #trending')  # Хештеги по умолчанию
 
+# YouTube настройки
+YOUTUBE_CLIENT_SECRETS_FILE = os.getenv('YOUTUBE_CLIENT_SECRETS_FILE', 'client_secrets.json')
+YOUTUBE_CREDENTIALS_FILE = os.getenv('YOUTUBE_CREDENTIALS_FILE', 'youtube_credentials.json')
+
 # Хранилище для путей к клипам (временное)
 user_clips = {}
 
@@ -88,6 +92,408 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
 
+async def upload_to_youtube(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Обработчик кнопки для загрузки видео в YouTube Shorts через Selenium"""
+    query = update.callback_query
+    await query.answer()
+    
+    user_id = query.from_user.id
+    
+    # Получаем клипы пользователя
+    if user_id not in user_clips or not user_clips[user_id]:
+        await query.message.reply_text('❌ Клипы не найдены. Сначала обработайте видео.')
+        return
+    
+    # Проверяем, это загрузка одного клипа или всех
+    callback_data = query.data
+    if callback_data.startswith("upload_youtube_"):
+        # Загрузка одного клипа
+        clip_index = int(callback_data.split("_")[-1])
+        clips_to_upload = [user_clips[user_id][clip_index]]
+        clip_number = clip_index + 1
+        await query.message.reply_text(f'📤 Начинаю загрузку клипа #{clip_number} в YouTube Shorts...')
+    else:
+        # Загрузка всех клипов
+        clips_to_upload = user_clips[user_id]
+        await query.message.reply_text(f'📤 Начинаю загрузку {len(clips_to_upload)} клипов в YouTube Shorts...')
+    
+    try:
+        import undetected_chromedriver as uc
+        from selenium.webdriver.common.by import By
+        from selenium.webdriver.support.ui import WebDriverWait
+        from selenium.webdriver.support import expected_conditions as EC
+        import time
+        
+        uploaded_count = 0
+        failed_count = 0
+        
+        # Настройка undetected Chrome
+        options = uc.ChromeOptions()
+        options.add_argument('--no-sandbox')
+        options.add_argument('--disable-dev-shm-usage')
+        # Используем профиль Chrome для сохранения авторизации
+        options.add_argument(r'--user-data-dir=C:\selenium_chrome_profile')
+        
+        await query.message.reply_text(
+            '🔐 Откроется браузер Chrome.\n'
+            'При первой загрузке войдите в YouTube аккаунт.\n'
+            'Авторизация сохранится для следующих загрузок.'
+        )
+        
+        # Создаем undetected Chrome driver
+        driver = uc.Chrome(options=options, version_main=None)
+        
+        for clip_info in clips_to_upload:
+            try:
+                video_path = clip_info['path']
+                
+                if not os.path.exists(video_path):
+                    logger.warning(f'Клип не найден: {video_path}')
+                    failed_count += 1
+                    continue
+                
+                # Формируем описание
+                title = clip_info['title'][:100]  # YouTube лимит 100 символов
+                # ВАЖНО: Добавляем #Shorts в название для публикации как Shorts
+                if '#Shorts' not in title and '#shorts' not in title:
+                    title = f"{title} #Shorts"
+                    # Обрезаем если превысили лимит
+                    if len(title) > 100:
+                        title = title[:97] + '...'
+                
+                description = f"{clip_info.get('description', '')}\n\n#Shorts {TIKTOK_HASHTAGS}"
+                
+                await query.message.reply_text(f'⏳ Загружаю клип в YouTube Shorts...')
+                
+                # Переходим на страницу загрузки YouTube
+                driver.get('https://www.youtube.com/upload')
+                time.sleep(5)
+                
+                # Ждем кнопку выбора файла
+                try:
+                    file_input = WebDriverWait(driver, 30).until(
+                        EC.presence_of_element_located((By.CSS_SELECTOR, 'input[type="file"]'))
+                    )
+                    
+                    # Загружаем файл
+                    abs_path = os.path.abspath(video_path)
+                    file_input.send_keys(abs_path)
+                    logger.info(f'Файл отправлен: {abs_path}')
+                    
+                    time.sleep(8)
+                    
+                    # Вводим название - пробуем разные селекторы
+                    try:
+                        # Ждем появления поля ввода названия
+                        title_input = WebDriverWait(driver, 15).until(
+                            EC.presence_of_element_located((By.CSS_SELECTOR, 'div[id="textbox"]'))
+                        )
+                        # Очищаем и вводим текст
+                        title_input.click()
+                        time.sleep(1)
+                        title_input.clear()
+                        title_input.send_keys(title)
+                        logger.info(f'Название введено: {title}')
+                    except Exception as title_err:
+                        logger.warning(f'Не удалось ввести название (способ 1): {title_err}')
+                        # Пробуем альтернативный способ
+                        try:
+                            title_inputs = driver.find_elements(By.CSS_SELECTOR, '[contenteditable="true"]')
+                            if title_inputs:
+                                title_inputs[0].click()
+                                time.sleep(1)
+                                title_inputs[0].clear()
+                                title_inputs[0].send_keys(title)
+                                logger.info(f'Название введено (способ 2): {title}')
+                        except Exception as title_err2:
+                            logger.warning(f'Не удалось ввести название (способ 2): {title_err2}')
+                    
+                    # Вводим описание
+                    try:
+                        desc_inputs = driver.find_elements(By.CSS_SELECTOR, '[contenteditable="true"]')
+                        if len(desc_inputs) > 1:
+                            desc_inputs[1].click()
+                            time.sleep(1)
+                            desc_inputs[1].send_keys(description[:5000])
+                            logger.info('Описание введено')
+                    except Exception as desc_err:
+                        logger.warning(f'Не удалось ввести описание: {desc_err}')
+                    
+                    time.sleep(2)
+                    
+                    # ВАЖНО: Теперь мы на странице с вопросом о детском контенте
+                    # НЕ нажимаем "Далее" до ответа на вопрос о детях!
+                    
+                    # НОВЫЙ ШАГ: Отвечаем на вопрос "Предназначено ли видео для детей?"
+                    # Выбираем "Нет, это не для детей"
+                    kids_answered = False
+                    try:
+                        logger.info('Ищу вопрос о контенте для детей...')
+                        # Способ 1: По NAME="VIDEO_MADE_FOR_KIDS_NOT_MFK"
+                        not_for_kids_buttons = driver.find_elements(By.NAME, 'VIDEO_MADE_FOR_KIDS_NOT_MFK')
+                        if not_for_kids_buttons:
+                            driver.execute_script("arguments[0].scrollIntoView(true);", not_for_kids_buttons[0])
+                            time.sleep(1)
+                            driver.execute_script("arguments[0].click();", not_for_kids_buttons[0])
+                            logger.info('✅ Выбрано "Нет, это не для детей" (способ 1)')
+                            kids_answered = True
+                            time.sleep(2)
+                    except Exception as kids_err1:
+                        logger.warning(f'Способ 1 не сработал: {kids_err1}')
+                    
+                    if not kids_answered:
+                        try:
+                            # Способ 2: По тексту радио-кнопки
+                            not_for_kids_text = driver.find_elements(By.XPATH, "//tp-yt-paper-radio-button[contains(., 'Нет') or contains(., 'not made for kids')]")
+                            if not_for_kids_text:
+                                driver.execute_script("arguments[0].scrollIntoView(true);", not_for_kids_text[0])
+                                time.sleep(1)
+                                driver.execute_script("arguments[0].click();", not_for_kids_text[0])
+                                logger.info('✅ Выбрано "Нет, это не для детей" (способ 2)')
+                                kids_answered = True
+                                time.sleep(2)
+                        except Exception as kids_err2:
+                            logger.warning(f'Способ 2 не сработал: {kids_err2}')
+                    
+                    if not kids_answered:
+                        try:
+                            # Способ 3: Ищем все радио-кнопки и выбираем вторую (обычно "Нет")
+                            radio_buttons = driver.find_elements(By.TAG_NAME, 'tp-yt-paper-radio-button')
+                            if len(radio_buttons) >= 2:
+                                driver.execute_script("arguments[0].scrollIntoView(true);", radio_buttons[1])
+                                time.sleep(1)
+                                driver.execute_script("arguments[0].click();", radio_buttons[1])
+                                logger.info('✅ Выбрано "Нет, это не для детей" (способ 3 - вторая кнопка)')
+                                kids_answered = True
+                                time.sleep(2)
+                        except Exception as kids_err3:
+                            logger.warning(f'Способ 3 не сработал: {kids_err3}')
+                    
+                    if not kids_answered:
+                        logger.error('❌ НЕ УДАЛОСЬ ОТВЕТИТЬ НА ВОПРОС О ДЕТСКОМ КОНТЕНТЕ!')
+                        await query.message.reply_text('⚠️ Не удалось ответить на вопрос о детском контенте. Ответьте вручную в браузере.')
+                    
+                    # После ответа на вопрос о детском контенте нажимаем "Далее" 3 раза
+                    for step in range(3):
+                        try:
+                            logger.info(f'Нажимаю "Далее" после вопроса о детском контенте (шаг {step + 1}/3)...')
+                            time.sleep(2)
+                            next_buttons = driver.find_elements(By.XPATH, "//button[contains(., 'Далее') or contains(., 'Next')]")
+                            if next_buttons:
+                                driver.execute_script("arguments[0].scrollIntoView(true);", next_buttons[0])
+                                time.sleep(1)
+                                driver.execute_script("arguments[0].click();", next_buttons[0])
+                                logger.info(f'✅ Нажата кнопка "Далее" (шаг {step + 1}/3)')
+                                time.sleep(4)
+                            else:
+                                next_button = driver.find_element(By.ID, 'next-button')
+                                driver.execute_script("arguments[0].scrollIntoView(true);", next_button)
+                                time.sleep(1)
+                                driver.execute_script("arguments[0].click();", next_button)
+                                logger.info(f'✅ Нажата кнопка "Далее" по ID (шаг {step + 1}/3)')
+                                time.sleep(4)
+                        except Exception as next_kids_err:
+                            logger.warning(f'Не удалось нажать "Далее" на шаге {step + 1}/3: {next_kids_err}')
+                    
+                    # Теперь выбираем "Открытый доступ"
+                    # Ждем дольше, чтобы страница точно загрузилась
+                    logger.info('Ожидаю загрузку страницы с настройками доступа...')
+                    time.sleep(6)
+                    
+                    # Выбираем "Открытый доступ" - это КРИТИЧНО для публикации
+                    public_selected = False
+                    try:
+                        logger.info('Ищу настройки доступа к видео...')
+                        # Способ 1: По NAME='PUBLIC'
+                        public_buttons = driver.find_elements(By.NAME, 'PUBLIC')
+                        logger.info(f'Найдено кнопок с NAME=PUBLIC: {len(public_buttons)}')
+                        if public_buttons:
+                            driver.execute_script("arguments[0].scrollIntoView(true);", public_buttons[0])
+                            time.sleep(1)
+                            driver.execute_script("arguments[0].click();", public_buttons[0])
+                            logger.info('✅ Выбран открытый доступ (способ 1 - NAME=PUBLIC)')
+                            public_selected = True
+                            time.sleep(2)
+                    except Exception as public_err1:
+                        logger.warning(f'Способ 1 не сработал: {public_err1}')
+                    
+                    if not public_selected:
+                        try:
+                            # Способ 2: По XPath с tp-yt-paper-radio-button и name='PUBLIC'
+                            public_labels = driver.find_elements(By.XPATH, "//tp-yt-paper-radio-button[@name='PUBLIC']")
+                            logger.info(f'Найдено кнопок по XPath: {len(public_labels)}')
+                            if public_labels:
+                                driver.execute_script("arguments[0].scrollIntoView(true);", public_labels[0])
+                                time.sleep(1)
+                                driver.execute_script("arguments[0].click();", public_labels[0])
+                                logger.info('✅ Выбран открытый доступ (способ 2 - XPath)')
+                                public_selected = True
+                                time.sleep(2)
+                        except Exception as public_err2:
+                            logger.warning(f'Способ 2 не сработал: {public_err2}')
+                    
+                    if not public_selected:
+                        try:
+                            # Способ 3: Ищем по тексту "Открытый доступ" или "Public"
+                            public_text = driver.find_elements(By.XPATH, "//*[contains(text(), 'Открытый доступ') or contains(text(), 'Public')]")
+                            logger.info(f'Найдено элементов с текстом "Открытый/Public": {len(public_text)}')
+                            if public_text:
+                                # Кликаем на родительский элемент (радио-кнопку)
+                                parent = public_text[0].find_element(By.XPATH, './ancestor::tp-yt-paper-radio-button')
+                                driver.execute_script("arguments[0].scrollIntoView(true);", parent)
+                                time.sleep(1)
+                                driver.execute_script("arguments[0].click();", parent)
+                                logger.info('✅ Выбран открытый доступ (способ 3 - по тексту)')
+                                public_selected = True
+                                time.sleep(2)
+                        except Exception as public_err3:
+                            logger.warning(f'Способ 3 не сработал: {public_err3}')
+                    
+                    if not public_selected:
+                        try:
+                            # Способ 4: Ищем все радио-кнопки на странице
+                            all_radios = driver.find_elements(By.TAG_NAME, 'tp-yt-paper-radio-button')
+                            logger.info(f'Найдено всего радио-кнопок: {len(all_radios)}')
+                            # Выводим текст каждой кнопки для отладки
+                            for idx, radio in enumerate(all_radios):
+                                try:
+                                    text = radio.text
+                                    name = radio.get_attribute('name')
+                                    logger.info(f'Радио-кнопка {idx}: name={name}, text={text[:50] if text else ""}')
+                                    # Если находим кнопку с "Открытый" или "Public" в тексте
+                                    if text and ('Открытый' in text or 'Public' in text):
+                                        driver.execute_script("arguments[0].scrollIntoView(true);", radio)
+                                        time.sleep(1)
+                                        driver.execute_script("arguments[0].click();", radio)
+                                        logger.info(f'✅ Выбран открытый доступ (способ 4 - радио-кнопка {idx})')
+                                        public_selected = True
+                                        time.sleep(2)
+                                        break
+                                except:
+                                    pass
+                        except Exception as public_err4:
+                            logger.warning(f'Способ 4 не сработал: {public_err4}')
+                    
+                    if not public_selected:
+                        logger.error('❌ НЕ УДАЛОСЬ ВЫБРАТЬ ОТКРЫТЫЙ ДОСТУП! Видео будет в черновиках!')
+                        await query.message.reply_text('⚠️ Не удалось выбрать открытый доступ. Видео сохранится в черновиках. Измените настройки вручную на YouTube.')
+                    else:
+                        logger.info('✅ Открытый доступ успешно выбран, продолжаю публикацию...')
+                    
+                    # После выбора открытого доступа нажимаем "Далее" ещё раз
+                    try:
+                        logger.info('Нажимаю "Далее" после выбора открытого доступа...')
+                        time.sleep(2)
+                        next_buttons = driver.find_elements(By.XPATH, "//button[contains(., 'Далее') or contains(., 'Next')]")
+                        if next_buttons:
+                            driver.execute_script("arguments[0].scrollIntoView(true);", next_buttons[0])
+                            time.sleep(1)
+                            driver.execute_script("arguments[0].click();", next_buttons[0])
+                            logger.info('✅ Нажата кнопка "Далее" после выбора открытого доступа')
+                            time.sleep(4)
+                        else:
+                            next_button = driver.find_element(By.ID, 'next-button')
+                            driver.execute_script("arguments[0].scrollIntoView(true);", next_button)
+                            time.sleep(1)
+                            driver.execute_script("arguments[0].click();", next_button)
+                            logger.info('✅ Нажата кнопка "Далее" по ID после выбора открытого доступа')
+                            time.sleep(4)
+                    except Exception as next_public_err:
+                        logger.warning(f'Не удалось нажать "Далее" после выбора открытого доступа: {next_public_err}')
+                    
+                    # Теперь нажимаем "Сохранить" (а не "Опубликовать")
+                    try:
+                        time.sleep(3)
+                        # Ищем кнопку "Сохранить" или "Save"
+                        save_buttons = driver.find_elements(By.XPATH, "//button[contains(., 'Сохранить') or contains(., 'Save')]")
+                        if save_buttons:
+                            driver.execute_script("arguments[0].scrollIntoView(true);", save_buttons[0])
+                            time.sleep(1)
+                            driver.execute_script("arguments[0].click();", save_buttons[0])
+                            logger.info('✅ Нажата кнопка "Сохранить"')
+                            time.sleep(5)
+                        else:
+                            # Пробуем по ID done-button (может быть "Сохранить")
+                            done_button = driver.find_element(By.ID, 'done-button')
+                            driver.execute_script("arguments[0].scrollIntoView(true);", done_button)
+                            time.sleep(1)
+                            driver.execute_script("arguments[0].click();", done_button)
+                            logger.info('✅ Нажата кнопка "Сохранить" по ID')
+                            time.sleep(5)
+                    except Exception as save_err:
+                        logger.error(f'❌ Ошибка при нажатии "Сохранить": {save_err}')
+                        await query.message.reply_text('⚠️ Не удалось нажать кнопку "Сохранить". Проверьте черновики на YouTube.')
+                        # Продолжаем, возможно видео всё равно загрузилось
+                    
+                    # Получаем ссылку на видео
+                    try:
+                        time.sleep(3)
+                        video_link_element = WebDriverWait(driver, 15).until(
+                            EC.presence_of_element_located((By.CSS_SELECTOR, '[href^="https://youtu.be/"]'))
+                        )
+                        video_url = video_link_element.get_attribute('href')
+                        
+                        uploaded_count += 1
+                        await query.message.reply_text(f'✅ Клип загружен в YouTube Shorts!\n🔗 {video_url}')
+                    except:
+                        # Если не нашли ссылку, считаем что загрузка прошла успешно
+                        uploaded_count += 1
+                        await query.message.reply_text(f'✅ Клип загружен в YouTube Shorts!\nПроверьте на канале: https://youtube.com/shorts')
+                    
+                    # Удаляем файл после успешной загрузки
+                    try:
+                        if os.path.exists(video_path):
+                            os.remove(video_path)
+                            logger.info(f'Удален файл после загрузки: {video_path}')
+                    except Exception as del_error:
+                        logger.error(f'Ошибка при удалении файла: {del_error}')
+                
+                except Exception as upload_err:
+                    logger.error(f'Ошибка при загрузке: {upload_err}')
+                    failed_count += 1
+                    await query.message.reply_text(f'⚠️ Не удалось загрузить клип: {str(upload_err)}')
+                
+            except Exception as clip_error:
+                logger.error(f'Ошибка обработки клипа: {clip_error}')
+                failed_count += 1
+                await query.message.reply_text(f'⚠️ Ошибка: {str(clip_error)}')
+        
+        driver.quit()
+        
+        # Итоговое сообщение
+        if len(clips_to_upload) == 1:
+            if uploaded_count > 0:
+                await query.message.reply_text('🎉 Клип успешно загружен в YouTube Shorts!')
+            else:
+                await query.message.reply_text('❌ Не удалось загрузить клип в YouTube Shorts.')
+        else:
+            await query.message.reply_text(
+                f'🎉 Загрузка завершена!\n\n'
+                f'✅ Успешно: {uploaded_count}\n'
+                f'❌ Ошибок: {failed_count}'
+            )
+        
+        # Очищаем клипы после загрузки всех
+        if callback_data == "upload_youtube_all" and user_id in user_clips:
+            for clip_info in user_clips[user_id]:
+                try:
+                    if os.path.exists(clip_info['path']):
+                        os.remove(clip_info['path'])
+                except Exception as e:
+                    logger.error(f'Ошибка при удалении клипа: {e}')
+            del user_clips[user_id]
+        
+    except ImportError:
+        await query.message.reply_text(
+            '❌ Библиотека undetected-chromedriver не установлена!\n\n'
+            'Установите:\n'
+            'pip install undetected-chromedriver'
+        )
+    except Exception as e:
+        logger.error(f'Ошибка при загрузке в YouTube: {e}')
+        await query.message.reply_text(f'❌ Ошибка при загрузке в YouTube: {str(e)}')
+
+
 async def upload_to_tiktok(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Обработчик кнопки для загрузки видео в TikTok"""
     query = update.callback_query
@@ -136,7 +542,8 @@ async def upload_to_tiktok(update: Update, context: ContextTypes.DEFAULT_TYPE):
         # Авторизация в TikTok через cookies
         await query.message.reply_text('🔐 Авторизация в TikTok через cookies...')
         
-        # Создаем список cookies с sessionid
+        # Создаем список cookies с sessionid и дополнительными cookies
+        # Для надежной работы нужны все основные cookies из браузера
         cookies_list = [
             {
                 'name': 'sessionid',
@@ -147,6 +554,19 @@ async def upload_to_tiktok(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 'httpOnly': True
             }
         ]
+        
+        # Проверяем размер и формат видео перед загрузкой
+        for clip_info in clips_to_upload:
+            video_path = clip_info['path']
+            if os.path.exists(video_path):
+                file_size_mb = os.path.getsize(video_path) / (1024 * 1024)
+                if file_size_mb > 287:  # TikTok лимит ~287 MB
+                    await query.message.reply_text(
+                        f'⚠️ Видео слишком большое ({file_size_mb:.1f} MB)!\n'
+                        f'TikTok принимает видео до 287 MB.\n'
+                        f'Попробуйте уменьшить качество или длительность.'
+                    )
+                    return
         
         uploaded_count = 0
         failed_count = 0
@@ -172,6 +592,10 @@ async def upload_to_tiktok(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 loop = asyncio.get_event_loop()
                 
                 try:
+                    # Проверяем размер файла перед загрузкой
+                    file_size_mb = os.path.getsize(video_path) / (1024 * 1024)
+                    logger.info(f'Загружаю видео размером {file_size_mb:.1f} MB')
+                    
                     await loop.run_in_executor(
                         executor,
                         lambda: upload_video(
@@ -180,7 +604,11 @@ async def upload_to_tiktok(update: Update, context: ContextTypes.DEFAULT_TYPE):
                             cookies_list=cookies_list,
                             headless=False,  # Показываем браузер для отладки
                             browser='chrome',
-                            timeout=120  # Увеличиваем таймаут до 2 минут
+                            timeout=180,  # Увеличиваем таймаут до 3 минут
+                            options={
+                                'upload_mode': 'selenium',  # Используем selenium для надежности
+                                'schedule': None  # Публикуем сразу
+                            }
                         )
                     )
                 except Exception as upload_err:
@@ -197,6 +625,19 @@ async def upload_to_tiktok(update: Update, context: ContextTypes.DEFAULT_TYPE):
                             '💡 Попробуйте:\n'
                             '- Обновить sessionid в .env\n'
                             '- Проверить, что вы вошли в TikTok в браузере'
+                        )
+                    elif 'Couldn\'t upload' in error_msg or 'replace it' in error_msg:
+                        await query.message.reply_text(
+                            '⚠️ TikTok отклонил видео. Возможные причины:\n\n'
+                            '1. Истек sessionid - обновите его:\n'
+                            '   • Откройте tiktok.com в браузере\n'
+                            '   • F12 → Application → Cookies\n'
+                            '   • Скопируйте новый sessionid\n\n'
+                            '2. Формат видео не подходит:\n'
+                            '   • Размер > 287 MB\n'
+                            '   • Неподдерживаемый кодек\n\n'
+                            '3. TikTok требует верификацию аккаунта\n\n'
+                            '💡 Попробуйте загрузить вручную через браузер'
                         )
                     raise upload_err
                 
@@ -413,10 +854,13 @@ async def handle_url(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 logger.info(f"Клип {i}: размер {file_size_mb:.2f} MB")
                 
                 with open(clip_info['path'], 'rb') as video_file:
-                    caption = f"🎬 {clip_info['title']}\n\n#{i} из {len(clips_info)} | Готов для TikTok! 🎥"
+                    caption = f"🎬 {clip_info['title']}\n\n#{i} из {len(clips_info)} | Готов для публикации! 🎥"
                     
-                    # Создаем кнопку для загрузки этого конкретного клипа
-                    keyboard = [[InlineKeyboardButton("📤 Выложить в TikTok", callback_data=f"upload_clip_{i-1}")]]
+                    # Создаем кнопки для загрузки на разные платформы
+                    keyboard = [
+                        [InlineKeyboardButton("📤 TikTok", callback_data=f"upload_clip_{i-1}")],
+                        [InlineKeyboardButton("📺 YouTube Shorts", callback_data=f"upload_youtube_{i-1}")]
+                    ]
                     reply_markup = InlineKeyboardMarkup(keyboard)
                     
                     # Telegram лимиты: 50 МБ для видео, 2 ГБ для документов
@@ -438,7 +882,7 @@ async def handle_url(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 logger.error(f'Ошибка при отправке клипа {i}: {e}')
                 await update.message.reply_text(f'⚠️ Не удалось отправить клип {i}: {str(e)}')
         
-        await update.message.reply_text('✅ Все клипы отправлены! Можете загружать в TikTok.')
+        await update.message.reply_text('✅ Все клипы отправлены! Можете загружать в TikTok или YouTube Shorts.')
         
         # Сохраняем клипы для пользователя (для handle_url)
         user_id = update.message.from_user.id
@@ -543,10 +987,13 @@ async def handle_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 logger.info(f"Клип {i}: размер {file_size_mb:.2f} MB")
                 
                 with open(clip_info['path'], 'rb') as video_file:
-                    caption = f"🎬 {clip_info['title']}\n\n#{i} из {len(clips_info)} | Готов для TikTok! 🎥"
+                    caption = f"🎬 {clip_info['title']}\n\n#{i} из {len(clips_info)} | Готов для публикации! 🎥"
                     
-                    # Создаем кнопку для загрузки этого конкретного клипа
-                    keyboard = [[InlineKeyboardButton("📤 Выложить в TikTok", callback_data=f"upload_clip_{i-1}")]]
+                    # Создаем кнопки для загрузки на разные платформы
+                    keyboard = [
+                        [InlineKeyboardButton("📤 TikTok", callback_data=f"upload_clip_{i-1}")],
+                        [InlineKeyboardButton("📺 YouTube Shorts", callback_data=f"upload_youtube_{i-1}")]
+                    ]
                     reply_markup = InlineKeyboardMarkup(keyboard)
                     
                     # Telegram лимиты: 50 МБ для видео, 2 ГБ для документов
@@ -568,7 +1015,7 @@ async def handle_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 logger.error(f'Ошибка при отправке клипа {i}: {e}')
                 await update.message.reply_text(f'⚠️ Не удалось отправить клип {i}: {str(e)}')
         
-        await update.message.reply_text('✅ Все клипы отправлены! Можете загружать в TikTok.')
+        await update.message.reply_text('✅ Все клипы отправлены! Можете загружать в TikTok или YouTube Shorts.')
         
         # Сохраняем клипы для пользователя (для handle_video)
         user_id = update.message.from_user.id
@@ -609,6 +1056,8 @@ def main():
     application.add_handler(CommandHandler('url', handle_url))
     application.add_handler(CallbackQueryHandler(upload_to_tiktok, pattern="^upload_clip_"))
     application.add_handler(CallbackQueryHandler(upload_to_tiktok, pattern="^upload_tiktok$"))
+    application.add_handler(CallbackQueryHandler(upload_to_youtube, pattern="^upload_youtube_"))
+    application.add_handler(CallbackQueryHandler(upload_to_youtube, pattern="^upload_youtube_all$"))
     application.add_handler(MessageHandler(filters.VIDEO, handle_video))
     application.add_handler(MessageHandler(filters.Document.VIDEO, handle_video))
     

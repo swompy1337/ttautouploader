@@ -27,7 +27,7 @@ class VideoProcessor:
             self.client = OpenAI(api_key=openai_api_key)
         
         self.model_name = model_name or "gpt-4o"  # Модель по умолчанию
-        self.simple_clip_duration = 180  # Длительность клипа (3 минуты)
+        self.simple_clip_duration = 179  # Длительность клипа (179 секунд, YouTube добавляет 1 секунду = 180)
     
     def extract_audio_transcript(self, video_path):
         """Извлекает аудио из видео и транскрибирует его с помощью Whisper API или локально"""
@@ -270,13 +270,21 @@ class VideoProcessor:
             for i, moment in enumerate(moments_data):
                 start_time = moment['timestamp']
                 clip_duration = moment.get('duration', self.simple_clip_duration)
+                # ВАЖНО: Обрезаем ровно до 179 секунд (YouTube добавляет 1 секунду = 180)
+                clip_duration = min(clip_duration, 179)
                 end_time = min(start_time + clip_duration, video.duration)
+                
+                # Проверяем что клип не превышает 179 секунд
+                actual_duration = end_time - start_time
+                if actual_duration > 179:
+                    end_time = start_time + 179
+                    logger.info(f"Клип {i+1} обрезан до 179 секунд для YouTube Shorts")
                 
                 if end_time - start_time < 10:
                     logger.warning(f"Клип {i+1} слишком короткий, пропускаю")
                     continue
                 
-                logger.info(f"Создаю клип {i+1}/{len(moments_data)}: {start_time:.1f}с - {end_time:.1f}с")
+                logger.info(f"Создаю клип {i+1}/{len(moments_data)}: {start_time:.1f}с - {end_time:.1f}с (длительность: {end_time - start_time:.1f}с)")
                 
                 try:
                     clip = video.subclip(start_time, end_time)
@@ -551,8 +559,8 @@ class VideoProcessor:
                         # Используем правильный путь к шрифту для Windows (экранируем двоеточие)
                         font_path = "C\\\\:/Windows/Fonts/arialbd.ttf"
                         
-                        # Размер шрифта 45, позиция y=60, используем textfile вместо text
-                        vf_filters.append(f"[v]drawtext=textfile='{title_file_escaped}':fontfile={font_path}:fontsize=55:fontcolor=#FFE680:borderw=3:bordercolor=black:x=(w-text_w)/2:y=60[v]")
+                        # Размер шрифта, позиция y, межстрочный интервал
+                        vf_filters.append(f"[v]drawtext=textfile='{title_file_escaped}':fontfile={font_path}:fontsize=55:line_spacing=10:fontcolor=#FFE680:borderw=3:bordercolor=black:x=(w-text_w)/2:y=60[v]")
                     
                     # Объединяем все фильтры с правильными метками
                     if vf_filters:
