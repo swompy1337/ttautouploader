@@ -131,17 +131,25 @@ async def upload_to_youtube(update: Update, context: ContextTypes.DEFAULT_TYPE):
         options = uc.ChromeOptions()
         options.add_argument('--no-sandbox')
         options.add_argument('--disable-dev-shm-usage')
+        options.add_argument('--start-minimized')  # Запускаем минимизированным
+        options.add_argument('--window-position=-2400,-2400')  # Прячем окно за пределы экрана
         # Используем профиль Chrome для сохранения авторизации
         options.add_argument(r'--user-data-dir=C:\selenium_chrome_profile')
         
         await query.message.reply_text(
-            '🔐 Откроется браузер Chrome.\n'
-            'При первой загрузке войдите в YouTube аккаунт.\n'
+            '🔐 Загружаю в YouTube (браузер минимизирован)...\n'
+            'При первой загрузке может потребоваться авторизация.\n'
             'Авторизация сохранится для следующих загрузок.'
         )
         
         # Создаем undetected Chrome driver
         driver = uc.Chrome(options=options, version_main=None)
+        
+        # Минимизируем окно программно
+        try:
+            driver.minimize_window()
+        except:
+            pass
         
         for clip_info in clips_to_upload:
             try:

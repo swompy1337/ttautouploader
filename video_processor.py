@@ -664,8 +664,8 @@ class VideoProcessor:
                     
                     clips_info.append({
                         'path': output_path,
-                        'title': moment.get('title', f"Клип {i+1}"),
-                        'description': moment.get('description', ''),
+                        'title': video_title if video_title else f"Клип {i+1}",
+                        'description': f"Часть {i+1}",
                         'score': moment.get('score', 5)
                     })
                     
