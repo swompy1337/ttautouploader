@@ -42,6 +42,21 @@ YOUTUBE_CREDENTIALS_FILE = os.getenv('YOUTUBE_CREDENTIALS_FILE', 'youtube_creden
 # Хранилище для путей к клипам (временное)
 user_clips = {}
 
+# Хранилище режимов обработки для пользователей
+user_modes = {}  # {user_id: 'simple' или 'slice'}
+
+# Конфигурация YouTube аккаунтов
+YOUTUBE_ACCOUNTS = {
+    'account1': {
+        'name': 'Основной канал',
+        'profile_dir': r'C:\selenium_chrome_profile_account1'
+    },
+    'account2': {
+        'name': 'Второй канал',
+        'profile_dir': r'C:\selenium_chrome_profile_account2'
+    }
+}
+
 # Инициализация процессора видео
 video_processor = VideoProcessor(
     OPENAI_API_KEY, 
@@ -54,16 +69,20 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Обработчик команды /start"""
     await update.message.reply_text(
         '👋 Привет! Я бот для автоматической нарезки видео.\n\n'
-        '📹 Отправь мне длинное видео, и я нарежу его на короткие клипы по 3 минуты с субтитрами!\n\n'
+        '🎬 Режимы работы:\n'
+        '/mode simple - обработка без нарезки\n'
+        '/mode slice - нарезка на клипы (по умолчанию)\n\n'
+        '📹 Отправь мне видео!\n\n'
         '📦 Способы загрузки:\n'
         '• Прямая отправка: до 20MB\n'
         '• По ссылке: любой размер\n'
         '  Команда: /url <ссылка>\n\n'
         '📺 Поддержка:\n'
         '• YouTube, TikTok, Instagram\n'
-        '• Twitter, Vimeo и другие\n\n'
+        '• Twitter, Vimeo, Twitch\n\n'
         'Команды:\n'
         '/start - Начать работу\n'
+        '/mode - Выбрать режим обработки\n'
         '/help - Помощь\n'
         '/url <ссылка> - Загрузить видео'
     )
@@ -73,10 +92,13 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Обработчик команды /help"""
     await update.message.reply_text(
         '📖 Как использовать бота:\n\n'
-        '1. Отправьте мне видео файл (до 20MB)\n'
-        '2. Для больших файлов используйте /url команду\n'
-        '3. Подождите, пока я обработаю видео\n'
-        '4. Получите нарезанные клипы по 3 минуты с субтитрами\n\n'
+        '1. Выберите режим работы:\n'
+        '   /mode simple - без нарезки\n'
+        '   /mode slice - нарезка на клипы\n\n'
+        '2. Отправьте видео файл (до 20MB)\n'
+        '3. Для больших файлов используйте /url команду\n'
+        '4. Подождите, пока я обработаю видео\n'
+        '5. Получите результат с субтитрами!\n\n'
         '📦 Поддержка больших файлов:\n'
         '- Прямая загрузка: до 20MB\n'
         '- Через URL: любой размер\n'
@@ -84,11 +106,91 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         '📺 Поддерживаемые платформы:\n'
         '• YouTube, TikTok, Instagram\n'
         '• Twitter/X, Vimeo, Facebook\n'
+        '• Twitch (клипы и VOD)\n'
         '• Прямые ссылки на видео\n\n'
         '⚙️ Функции:\n'
         '• Умная обрезка видео\n'
         '• Автоматические субтитры\n'
-        '• Оптимальное размещение элементов'
+        '• Блюр-эффект для TikTok\n'
+        '• Два режима обработки'
+    )
+
+
+async def mode_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Обработчик команды /mode для выбора режима обработки"""
+    user_id = update.message.from_user.id
+    
+    # Проверяем аргументы
+    if not context.args or len(context.args) == 0:
+        current_mode = user_modes.get(user_id, 'slice')
+        await update.message.reply_text(
+            f'🎬 Текущий режим: {current_mode}\n\n'
+            '📋 Доступные режимы:\n\n'
+            '1️⃣ /mode simple\n'
+            '   • Обработка видео целиком\n'
+            '   • Добавление субтитров\n'
+            '   • Добавление названия\n'
+            '   • Блюр-эффект для TikTok\n'
+            '   • БЕЗ нарезки на части\n\n'
+            '2️⃣ /mode slice\n'
+            '   • Нарезка на клипы по 3 минуты\n'
+            '   • Субтитры на каждом клипе\n'
+            '   • Название + номер части\n'
+            '   • Блюр-эффект для TikTok\n\n'
+            '💡 Используйте: /mode <simple|slice>'
+        )
+        return
+    
+    mode = context.args[0].lower()
+    
+    if mode not in ['simple', 'slice']:
+        await update.message.reply_text(
+            '❌ Неверный режим!\n\n'
+            'Доступные режимы:\n'
+            '• /mode simple - обработка без нарезки\n'
+            '• /mode slice - нарезка на клипы по 3 минуты'
+        )
+        return
+    
+    user_modes[user_id] = mode
+    
+    mode_names = {
+        'simple': 'Простой (без нарезки)',
+        'slice': 'Нарезка на клипы'
+    }
+    
+    await update.message.reply_text(
+        f'✅ Режим изменен на: {mode_names[mode]}\n\n'
+        f'Теперь все видео будут обрабатываться в режиме "{mode}"'
+    )
+
+
+async def show_youtube_account_selection(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Показывает кнопки выбора YouTube аккаунта для загрузки"""
+    query = update.callback_query
+    await query.answer()
+    
+    # Проверяем, есть ли аккаунты
+    if not YOUTUBE_ACCOUNTS:
+        await query.message.reply_text('❌ YouTube аккаунты не настроены!')
+        return
+    
+    # Определяем, один клип или все
+    callback_data = query.data
+    target = callback_data.replace("select_yt_account_", "")
+    
+    # Создаем кнопки для каждого аккаунта
+    keyboard = []
+    for account_id, account_info in YOUTUBE_ACCOUNTS.items():
+        button_text = f"📺 {account_info['name']}"
+        callback = f"upload_yt_{account_id}_{target}"
+        keyboard.append([InlineKeyboardButton(button_text, callback_data=callback)])
+    
+    reply_markup = InlineKeyboardMarkup(keyboard)
+    
+    await query.message.reply_text(
+        '🎬 Выберите YouTube аккаунт для загрузки:',
+        reply_markup=reply_markup
     )
 
 
@@ -104,18 +206,41 @@ async def upload_to_youtube(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.message.reply_text('❌ Клипы не найдены. Сначала обработайте видео.')
         return
     
-    # Проверяем, это загрузка одного клипа или всех
+    # Парсим callback_data: upload_yt_{account_id}_{target}
     callback_data = query.data
-    if callback_data.startswith("upload_youtube_"):
-        # Загрузка одного клипа
-        clip_index = int(callback_data.split("_")[-1])
+    parts = callback_data.split("_")
+    
+    if len(parts) < 4:
+        await query.message.reply_text('❌ Неверный формат данных!')
+        return
+    
+    account_id = parts[2]  # account1, account2, etc.
+    target = "_".join(parts[3:])  # clip_index или "all"
+    
+    # Получаем информацию о выбранном аккаунте
+    account_info = YOUTUBE_ACCOUNTS.get(account_id)
+    if not account_info:
+        await query.message.reply_text(f'❌ Аккаунт "{account_id}" не найден!')
+        return
+    
+    profile_dir = account_info['profile_dir']
+    account_name = account_info['name']
+    
+    # Определяем, какие клипы загружать
+    if target == "all":
+        clips_to_upload = user_clips[user_id]
+        await query.message.reply_text(
+            f'📤 Начинаю загрузку {len(clips_to_upload)} клипов в YouTube Shorts...\n'
+            f'🎬 Аккаунт: {account_name}'
+        )
+    else:
+        clip_index = int(target)
         clips_to_upload = [user_clips[user_id][clip_index]]
         clip_number = clip_index + 1
-        await query.message.reply_text(f'📤 Начинаю загрузку клипа #{clip_number} в YouTube Shorts...')
-    else:
-        # Загрузка всех клипов
-        clips_to_upload = user_clips[user_id]
-        await query.message.reply_text(f'📤 Начинаю загрузку {len(clips_to_upload)} клипов в YouTube Shorts...')
+        await query.message.reply_text(
+            f'📤 Начинаю загрузку клипа #{clip_number} в YouTube Shorts...\n'
+            f'🎬 Аккаунт: {account_name}'
+        )
     
     try:
         import undetected_chromedriver as uc
@@ -134,16 +259,17 @@ async def upload_to_youtube(update: Update, context: ContextTypes.DEFAULT_TYPE):
         options.add_argument('--start-minimized')  # Запускаем минимизированным
         options.add_argument('--window-position=-2400,-2400')  # Прячем окно за пределы экрана
         # Используем профиль Chrome для сохранения авторизации
-        options.add_argument(r'--user-data-dir=C:\selenium_chrome_profile')
+        options.add_argument(f'--user-data-dir={profile_dir}')
         
         await query.message.reply_text(
-            '🔐 Загружаю в YouTube (браузер минимизирован)...\n'
-            'При первой загрузке может потребоваться авторизация.\n'
-            'Авторизация сохранится для следующих загрузок.'
+            f'🔐 Загружаю в YouTube (браузер минимизирован)...\n'
+            f'📺 Аккаунт: {account_name}\n'
+            f'При первой загрузке может потребоваться авторизация.\n'
+            f'Авторизация сохранится для следующих загрузок.'
         )
         
-        # Создаем undetected Chrome driver
-        driver = uc.Chrome(options=options, version_main=None)
+        # Создаем undetected Chrome driver с явной версией 147
+        driver = uc.Chrome(options=options, version_main=147)
         
         # Минимизируем окно программно
         try:
@@ -737,7 +863,8 @@ async def handle_url(update: Update, context: ContextTypes.DEFAULT_TYPE):
         # Проверяем, является ли это ссылкой на видео-платформу (YouTube, TikTok и т.д.)
         is_video_platform = any(platform in video_url.lower() for platform in 
                                 ['youtube.com', 'youtu.be', 'tiktok.com', 'instagram.com', 
-                                 'twitter.com', 'x.com', 'vimeo.com', 'facebook.com'])
+                                 'twitter.com', 'x.com', 'vimeo.com', 'facebook.com',
+                                 'twitch.tv', 'clips.twitch.tv'])
         
         if is_video_platform:
             # Используем yt-dlp для загрузки с видео-платформ
@@ -782,6 +909,13 @@ async def handle_url(update: Update, context: ContextTypes.DEFAULT_TYPE):
                         os.rename(actual_path, video_path)
                     
                     video_title = info.get('title', 'Видео')
+                    
+                    # Если это Twitch, добавляем название канала
+                    if 'twitch.tv' in video_url.lower() or 'clips.twitch.tv' in video_url.lower():
+                        channel_name = info.get('uploader', info.get('channel', 'Unknown'))
+                        video_title = f"{video_title}\ntwitch: {channel_name}"
+                        logger.info(f'Twitch видео от канала: {channel_name}')
+                    
                     logger.info(f'Название видео: {video_title}')
                     await update.message.reply_text(f'✅ Загружено: {video_title}')
             
@@ -843,7 +977,15 @@ async def handle_url(update: Update, context: ContextTypes.DEFAULT_TYPE):
         
         # Обрабатываем видео с названием если оно было получено
         video_title_for_processing = video_title if 'video_title' in locals() else "Видео"
-        clips_info, summary = video_processor.process_video(video_path, video_title=video_title_for_processing)
+        
+        # Определяем режим обработки для пользователя
+        user_id = update.message.from_user.id
+        mode = user_modes.get(user_id, 'slice')  # По умолчанию slice
+        
+        if mode == 'simple':
+            clips_info, summary = video_processor.process_video_full(video_path, video_title=video_title_for_processing)
+        else:
+            clips_info, summary = video_processor.process_video(video_path, video_title=video_title_for_processing)
         
         if not clips_info:
             await update.message.reply_text('❌ Не удалось обработать видео. Попробуйте другое.')
@@ -867,7 +1009,7 @@ async def handle_url(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     # Создаем кнопки для загрузки на разные платформы
                     keyboard = [
                         [InlineKeyboardButton("📤 TikTok", callback_data=f"upload_clip_{i-1}")],
-                        [InlineKeyboardButton("📺 YouTube Shorts", callback_data=f"upload_youtube_{i-1}")]
+                        [InlineKeyboardButton("📺 YouTube Shorts", callback_data=f"select_yt_account_{i-1}")]
                     ]
                     reply_markup = InlineKeyboardMarkup(keyboard)
                     
@@ -975,8 +1117,15 @@ async def handle_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
         
         await update.message.reply_text('✅ Видео загружено! Начинаю обработку...')
         
+        # Определяем режим обработки для пользователя
+        user_id = update.message.from_user.id
+        mode = user_modes.get(user_id, 'slice')  # По умолчанию slice
+        
         # Обрабатываем видео (без названия для прямой загрузки)
-        clips_info, summary = video_processor.process_video(video_path, video_title="Загруженное видео")
+        if mode == 'simple':
+            clips_info, summary = video_processor.process_video_full(video_path, video_title="Загруженное видео")
+        else:
+            clips_info, summary = video_processor.process_video(video_path, video_title="Загруженное видео")
         
         if not clips_info:
             await update.message.reply_text('❌ Не удалось обработать видео. Попробуйте другое.')
@@ -1000,7 +1149,7 @@ async def handle_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     # Создаем кнопки для загрузки на разные платформы
                     keyboard = [
                         [InlineKeyboardButton("📤 TikTok", callback_data=f"upload_clip_{i-1}")],
-                        [InlineKeyboardButton("📺 YouTube Shorts", callback_data=f"upload_youtube_{i-1}")]
+                        [InlineKeyboardButton("📺 YouTube Shorts", callback_data=f"select_yt_account_{i-1}")]
                     ]
                     reply_markup = InlineKeyboardMarkup(keyboard)
                     
@@ -1061,11 +1210,12 @@ def main():
     # Регистрируем обработчики
     application.add_handler(CommandHandler('start', start))
     application.add_handler(CommandHandler('help', help_command))
+    application.add_handler(CommandHandler('mode', mode_command))
     application.add_handler(CommandHandler('url', handle_url))
     application.add_handler(CallbackQueryHandler(upload_to_tiktok, pattern="^upload_clip_"))
     application.add_handler(CallbackQueryHandler(upload_to_tiktok, pattern="^upload_tiktok$"))
-    application.add_handler(CallbackQueryHandler(upload_to_youtube, pattern="^upload_youtube_"))
-    application.add_handler(CallbackQueryHandler(upload_to_youtube, pattern="^upload_youtube_all$"))
+    application.add_handler(CallbackQueryHandler(show_youtube_account_selection, pattern="^select_yt_account_"))
+    application.add_handler(CallbackQueryHandler(upload_to_youtube, pattern="^upload_yt_"))
     application.add_handler(MessageHandler(filters.VIDEO, handle_video))
     application.add_handler(MessageHandler(filters.Document.VIDEO, handle_video))
     

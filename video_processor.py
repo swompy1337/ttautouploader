@@ -27,7 +27,7 @@ class VideoProcessor:
             self.client = OpenAI(api_key=openai_api_key)
         
         self.model_name = model_name or "gpt-4o"  # Модель по умолчанию
-        self.simple_clip_duration = 179  # Длительность клипа (179 секунд, YouTube добавляет 1 секунду = 180)
+        self.simple_clip_duration = 179  # Длительность клипа (3 минуты)
     
     def extract_audio_transcript(self, video_path):
         """Извлекает аудио из видео и транскрибирует его с помощью Whisper API или локально"""
@@ -239,7 +239,7 @@ class VideoProcessor:
                 'video_height': 1080
             }
     
-    def cut_video_clips_smart(self, video_path, moments_data, output_dir='output', video_title=None):
+    def cut_video_clips_smart(self, video_path, moments_data, output_dir='output', video_title=None, add_part_number=True):
         """Нарезает видео с умной обрезкой и субтитрами"""
         os.makedirs(output_dir, exist_ok=True)
         clips_info = []
@@ -270,21 +270,13 @@ class VideoProcessor:
             for i, moment in enumerate(moments_data):
                 start_time = moment['timestamp']
                 clip_duration = moment.get('duration', self.simple_clip_duration)
-                # ВАЖНО: Обрезаем ровно до 179 секунд (YouTube добавляет 1 секунду = 180)
-                clip_duration = min(clip_duration, 179)
                 end_time = min(start_time + clip_duration, video.duration)
-                
-                # Проверяем что клип не превышает 179 секунд
-                actual_duration = end_time - start_time
-                if actual_duration > 179:
-                    end_time = start_time + 179
-                    logger.info(f"Клип {i+1} обрезан до 179 секунд для YouTube Shorts")
                 
                 if end_time - start_time < 10:
                     logger.warning(f"Клип {i+1} слишком короткий, пропускаю")
                     continue
                 
-                logger.info(f"Создаю клип {i+1}/{len(moments_data)}: {start_time:.1f}с - {end_time:.1f}с (длительность: {end_time - start_time:.1f}с)")
+                logger.info(f"Создаю клип {i+1}/{len(moments_data)}: {start_time:.1f}с - {end_time:.1f}с")
                 
                 try:
                     clip = video.subclip(start_time, end_time)
@@ -334,7 +326,10 @@ class VideoProcessor:
                     
                     # Добавляем название видео и номер части сверху
                     if video_title:
-                        title_text = f"{video_title}\nЧасть {i+1}"
+                        if add_part_number:
+                            title_text = f"{video_title}\nЧасть {i+1}"
+                        else:
+                            title_text = video_title
                         logger.info(f"Добавляю заголовок: {title_text}")
                         clip_with_subs = self._add_title_overlay(clip_with_subs, title_text, target_width, target_height)
                     
@@ -559,8 +554,8 @@ class VideoProcessor:
                         # Используем правильный путь к шрифту для Windows (экранируем двоеточие)
                         font_path = "C\\\\:/Windows/Fonts/arialbd.ttf"
                         
-                        # Размер шрифта, позиция y, межстрочный интервал
-                        vf_filters.append(f"[v]drawtext=textfile='{title_file_escaped}':fontfile={font_path}:fontsize=55:line_spacing=10:fontcolor=#FFE680:borderw=3:bordercolor=black:x=(w-text_w)/2:y=60[v]")
+                        # Размер шрифта 45, позиция y=60, используем textfile вместо text
+                        vf_filters.append(f"[v]drawtext=textfile='{title_file_escaped}':fontfile={font_path}:fontsize=55:line_spacing=-10:fontcolor=#FFE680:borderw=3:bordercolor=black:x=(w-text_w)/2:y=60[v]")
                     
                     # Объединяем все фильтры с правильными метками
                     if vf_filters:
@@ -664,8 +659,8 @@ class VideoProcessor:
                     
                     clips_info.append({
                         'path': output_path,
-                        'title': video_title if video_title else f"Клип {i+1}",
-                        'description': f"Часть {i+1}",
+                        'title': moment.get('title', f"Клип {i+1}"),
+                        'description': moment.get('description', ''),
                         'score': moment.get('score', 5)
                     })
                     
@@ -1016,3 +1011,51 @@ class VideoProcessor:
     def process_video(self, video_path, video_title=None):
         """Полный цикл обработки видео - нарезка по 3 минуты с субтитрами"""
         return self.process_video_simple(video_path, video_title=video_title)
+    
+    def process_video_full(self, video_path, video_title=None):
+        """Обработка видео целиком с субтитрами и названием (без нарезки)"""
+        logger.info(f"Начинаю обработку видео целиком (без нарезки): {video_path}")
+        logger.info(f"Название видео: {video_title}")
+        
+        # Извлекаем аудио и транскрибируем речь для субтитров
+        transcript_text, transcript_segments = self.extract_audio_transcript(video_path)
+        
+        if transcript_text:
+            logger.info(f"Транскрипция для субтитров: {len(transcript_text)} символов, {len(transcript_segments)} сегментов речи")
+        else:
+            logger.warning("Видео без речи или транскрипция не удалась")
+        
+        # Получаем длительность видео
+        video = VideoFileClip(video_path)
+        duration = video.duration
+        video.close()
+        
+        logger.info(f"Длительность видео: {duration:.2f} сек ({duration/60:.2f} минут)")
+        
+        # Создаем один момент для всего видео
+        moments = [{
+            'timestamp': 0,
+            'duration': duration,
+            'score': 5,
+            'type': 'full',
+            'description': video_title or 'Видео',
+            'title': video_title or 'Видео',
+            'transcript_segments': transcript_segments
+        }]
+        
+        logger.info(f"Создан момент для полного видео: 0с - {duration:.1f}с")
+        
+        # Создаем клип с умной обрезкой и субтитрами (без номера части)
+        clips_info = self.cut_video_clips_smart(
+            video_path, 
+            moments, 
+            video_title=video_title,
+            add_part_number=False  # Отключаем нумерацию частей
+        )
+        
+        if not clips_info:
+            logger.error("Не удалось создать видео")
+            return [], "❌ Ошибка при обработке видео"
+        
+        summary = f"✅ Видео обработано с субтитрами и названием!"
+        return clips_info, summary
