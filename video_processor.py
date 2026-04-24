@@ -68,12 +68,12 @@ class VideoProcessor:
                     try:
                         import whisper
                         logger.info("✅ Библиотека whisper найдена")
-                        logger.info("Загружаю локальную модель Whisper 'base' (это может занять время при первом запуске)...")
+                        logger.info("Загружаю локальную модель Whisper 'turbo' (это может занять время при первом запуске)...")
                         
                         # Используем FP32 вместо FP16 для CPU
                         import torch
                         device = "cuda" if torch.cuda.is_available() else "cpu"
-                        model = whisper.load_model("base", device=device)
+                        model = whisper.load_model("turbo", device=device)
                         logger.info(f"✅ Модель загружена на устройство: {device}")
                         
                         logger.info(f"Транскрибирую аудио локально с пословными метками: {audio_path}")

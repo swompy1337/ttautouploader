@@ -912,7 +912,7 @@ async def handle_url(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     
                     # Если это Twitch, добавляем название канала
                     if 'twitch.tv' in video_url.lower() or 'clips.twitch.tv' in video_url.lower():
-                        channel_name = info.get('uploader', info.get('channel', 'Unknown'))
+                        channel_name = info.get('channel', info.get('uploader', 'Unknown'))
                         video_title = f"{video_title}\ntwitch: {channel_name}"
                         logger.info(f'Twitch видео от канала: {channel_name}')
                     
